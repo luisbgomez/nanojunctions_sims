@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Nb/Ni 2×2 — AH + 3D GELB</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#080c18; font-family:sans-serif; overflow:hidden; }
+#outer { width:100%; height:100vh; display:flex; flex-direction:column; }
+
+/* Top row: two panels */
+#panels { display:flex; flex:1; overflow:hidden; }
+
+/* LEFT: R(t) chart */
+#leftPanel { width:38%; position:relative; border-right:1px solid rgba(255,255,255,.07); }
+#cvChart   { display:block; }
+
+/* RIGHT: 3D scene */
+#rightPanel { flex:1; position:relative; }
+#c3 { position:absolute; top:0; left:0; display:block; }
+
+/* Controls bar */
+#ctrlBar {
+  height:54px; background:rgba(8,14,28,.97);
+  border-top:1px solid rgba(255,255,255,.07);
+  display:flex; align-items:center; gap:9px; padding:0 16px; flex-wrap:wrap;
+}
+.lbl { font-size:9px; color:#6080a0; }
+#slR   { width:180px; accent-color:#F2B800; }
+#slSpd { width:80px;  accent-color:#88aadd; }
+#rInfo { font-size:10px; font-weight:bold; color:#F2B800; min-width:130px; }
+#sInfo { font-size:9px; color:#88aadd; min-width:36px; }
+.btn { border-radius:5px; padding:3px 10px; font-size:10px; cursor:pointer; border:1px solid; }
+#bAnim { background:rgba(242,184,0,.2); border-color:#F2B800; color:#F2B800; }
+#bPNG  { background:rgba(30,60,120,.7); border-color:#4488cc; color:#88bbff; }
+#bWM   { background:rgba(20,60,30,.7);  border-color:#44aa66; color:#66ddaa; }
+#bHalo { background:rgba(242,184,0,.1); border-color:#886600; color:#cc9900; font-size:9px; }
+</style>
+</head>
+<body>
+<div id="outer">
+  <div id="panels">
+    <!-- LEFT: AH R(t) chart -->
+    <div id="leftPanel">
+      <canvas id="cvChart"></canvas>
+    </div>
+    <!-- RIGHT: 3D scene -->
+    <div id="rightPanel">
+      <canvas id="c3"></canvas>
+      <!-- 3D info overlay -->
+      <div style="position:absolute;top:8px;left:8px;background:rgba(6,10,22,.90);
+           border:.5px solid rgba(255,255,255,.12);border-radius:7px;padding:6px 10px;
+           font-size:8.5px;color:#a0b4c8;line-height:1.9;z-index:9;max-width:280px;">
+        <b style="color:#dce6f6;font-size:9.5px;">Nb/Ni 2×2 · GELB spheres</b><br>
+        <span style="color:#5c6370">●</span> Ni Ø200nm·h=40nm·pitch=400nm<br>
+        <span style="color:#4488ff">▪</span> Nb 65nm conformal surface<br>
+        <span style="color:#F2B800">●</span> GELB sphere centred at dot centre<br>
+        <span style="color:#88bbff">▪</span> SC volume (outside spheres, in Nb)<br>
+        <span style="color:#555;font-size:7.5px;">drag=orbit · right-drag=pan · scroll=zoom</span>
+      </div>
+      <div id="stateBox" style="position:absolute;bottom:66px;left:50%;
+           transform:translateX(-50%);background:rgba(6,10,22,.90);
+           border:.5px solid rgba(255,255,255,.12);border-radius:6px;
+           padding:4px 10px;font-size:8.5px;color:#a0c0e0;z-index:9;white-space:nowrap;"></div>
+    </div>
+  </div>
+
+  <!-- Controls -->
+  <div id="ctrlBar">
+    <span class="lbl">r<sub>GELB</sub></span>
+    <input type="range" id="slR" min="0" max="100" value="75">
+    <span id="rInfo">300 nm</span>
+    <span class="lbl" style="margin-left:6px;">Speed</span>
+    <input type="range" id="slSpd" min="0" max="100" value="25">
+    <span id="sInfo">0.01×</span>
+    <button class="btn" id="bAnim" onclick="toggleAnim()">▶ Animate</button>
+    <button class="btn" id="bPNG"  onclick="savePNG()">📷 PNG</button>
+    <button class="btn" id="bWM"   onclick="doWebM()">🎬 WebM</button>
+    <button class="btn" id="bHalo" onclick="toggleHalo()">● Halos</button>
+    <span style="font-size:7.5px;color:#304050;margin-left:auto;">
+      r_diag=283nm · r_axial=200nm · AH: R/R_N=[I₀(γ/2)]⁻²
+    </span>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ═══════════════════════════════════════════════════════
+//  PHYSICS
+// ═══════════════════════════════════════════════════════
+var A=400, DR=100, DH=40, NBT=65, EW=18;
+var S=1/40;                         // nm → Three units
+var r_diag  = A*Math.SQRT2/2;       // 282.84 nm
+var r_axial = A/2;                   // 200 nm
+var r_min=100, r_max=400;
+
+// AH physics
+var Phi0=2.067e-15, kB=1.381e-23, mu0=4*Math.PI*1e-7;
+var xi0=9.5e-9, lam0=156e-9, tf=65e-9, kap=16.4, Tc=7.926;
+var mSI=485e3*Math.PI*(100e-9)*(100e-9)*(40e-9);
+var Hc0=Phi0/(2*Math.PI*xi0*xi0)/(Math.SQRT2*kap);
+var r0_nm=Math.pow(1e-7*mSI/Hc0,1/3)*1e9;          // 72.92 nm
+var Jc0=Phi0/(3*Math.sqrt(3)*Math.PI*mu0*lam0*lam0*xi0);
+var rhoN=12e-8, R0=rhoN*2500e-9/(2000e-9*tf), Ns=5, Np=5;
+var td=1-Math.pow(r0_nm/r_diag,3);   // t_diag
+
+function rGELB_from_t(t){ if(t>=1)return 1e9; return r0_nm/Math.pow(1-t,1/3); }
+function t_from_r(r_nm){ return 1-Math.pow(r0_nm/r_nm,3); }  // invert
+
+function I0(x){
+  if(x>700)return 1e300;
+  if(x>20)return Math.exp(x)/Math.sqrt(2*Math.PI*x)*(1+1/(8*x));
+  var s=1,tm=1;
+  for(var k=1;k<=50;k++){var h=x*.5;tm*=h*h/(k*k);s+=tm;if(tm<s*1e-15)break;}
+  return s;
+}
+function Rnorm(t){
+  if(t>=1)return 1;
+  var rG=rGELB_from_t(t), w=2*(r_diag-rG);
+  if(w<=0)return 1;
+  var wm=w*1e-9, Ic=Jc0*Math.pow(1-t,1.5)*wm*tf;
+  var gam=Ic*Phi0/(2*Math.PI*kB*t*Tc);
+  var xiT=xi0/Math.sqrt(1-t), RN=Math.min(rhoN*xiT/(wm*tf),R0*Np/Ns);
+  var g2=gam/2; if(g2>300)return 0;
+  return Math.min((Ns/Np)*RN/(I0(g2)*I0(g2)*R0),1);
+}
+
+// Pre-compute AH curve
+var NC=600, tLo=0.92, tHi=1.005;
+var AHt=[], AHr=[];
+for(var i=0;i<NC;i++){
+  var tt=tLo+(tHi-tLo)*i/(NC-1);
+  AHt.push(tt); AHr.push(Rnorm(tt));
+}
+
+// ═══════════════════════════════════════════════════════
+//  STATE
+// ═══════════════════════════════════════════════════════
+var curR=300, animating=false, animDir=-1, animSpd=0.003;
+var showHalo=true;
+var GH, MNB, ScVol, _ren, _sc, _cam, lastHR=-1;
+var wmRec=null, wmChunks=[], wmOn=false;
+
+// ═══════════════════════════════════════════════════════
+//  SPEED: log scale 0.005 → 2
+// ═══════════════════════════════════════════════════════
+function sliderToSpeed(v){
+  // v: 0..100 → speed multiplier 0.1..2 (log)
+  return Math.pow(10, -1.0 + 1.301*v/100);
+}
+document.getElementById('slSpd').addEventListener('input',function(){
+  var v=parseFloat(this.value);
+  var spx=sliderToSpeed(v);
+  animSpd=spx*0.8; // nm per frame: 0.08..1.6nm
+  document.getElementById('sInfo').textContent=spx.toFixed(3)+'×';
+});
+document.getElementById('slSpd').dispatchEvent(new Event('input'));
+
+// ═══════════════════════════════════════════════════════
+//  CONTROLS
+// ═══════════════════════════════════════════════════════
+window.toggleAnim=function(){
+  animating=!animating;
+  document.getElementById('bAnim').textContent=animating?'⏹ Stop':'▶ Animate';
+};
+window.toggleHalo=function(){
+  showHalo=!showHalo;
+  if(GH)GH.visible=showHalo;
+  document.getElementById('bHalo').textContent=showHalo?'● Halos':'○ Halos';
+};
+
+window.savePNG=function(){
+  // Composite: chart canvas + 3D canvas side by side
+  var cc=document.getElementById('cvChart');
+  var c3=document.getElementById('c3');
+  if(_ren)_ren.render(_sc,_cam);
+  var tmp=document.createElement('canvas');
+  tmp.width=cc.width+c3.width; tmp.height=Math.max(cc.height,c3.height);
+  var tc=tmp.getContext('2d');
+  tc.fillStyle='#080c18'; tc.fillRect(0,0,tmp.width,tmp.height);
+  tc.drawImage(cc,0,0); tc.drawImage(c3,cc.width,0);
+  var a=document.createElement('a'); a.download='nb_ni_2x2.png';
+  a.href=tmp.toDataURL('image/png'); a.click();
+};
+
+window.doWebM=function(){
+  // Record the 3D canvas (main animation)
+  var c3=document.getElementById('c3');
+  if(wmOn){wmRec.stop();wmOn=false;document.getElementById('bWM').textContent='🎬 WebM';return;}
+  try{
+    var s=c3.captureStream(30); wmChunks=[];
+    var mt=MediaRecorder.isTypeSupported('video/webm;codecs=vp9')?'video/webm;codecs=vp9':'video/webm';
+    wmRec=new MediaRecorder(s,{mimeType:mt});
+    wmRec.ondataavailable=function(e){if(e.data.size>0)wmChunks.push(e.data);};
+    wmRec.onstop=function(){
+      var b=new Blob(wmChunks,{type:'video/webm'});
+      var a=document.createElement('a'); a.href=URL.createObjectURL(b);
+      a.download='nb_ni_2x2.webm'; a.click();
+    };
+    wmRec.start(100); wmOn=true; animating=true;
+    document.getElementById('bWM').textContent='⏹ Stop WebM';
+    document.getElementById('bAnim').textContent='⏹ Stop';
+  }catch(e){alert('WebM: try Chrome');}
+};
+
+// ═══════════════════════════════════════════════════════
+//  LEFT PANEL: AH R(t) chart (Canvas 2D)
+// ═══════════════════════════════════════════════════════
+var cvC=document.getElementById('cvChart');
+var ctxC=cvC.getContext('2d');
+
+function sizeChart(){
+  var lp=document.getElementById('leftPanel');
+  var W=lp.clientWidth, H=lp.clientHeight||window.innerHeight-54;
+  cvC.width=Math.floor(W*devicePixelRatio);
+  cvC.height=Math.floor(H*devicePixelRatio);
+  cvC.style.width=W+'px'; cvC.style.height=H+'px';
+  ctxC.scale(devicePixelRatio,devicePixelRatio);
+  return{W,H};
+}
+
+function drawChart(r_nm){
+  var sz=sizeChart();
+  var W=sz.W, H=sz.H;
+  var pl=46,pr=14,pt=44,pb=40,cw=W-pl-pr,ch=H-pt-pb;
+  ctxC.fillStyle='#080c18'; ctxC.fillRect(0,0,W,H);
+
+  function xt(t){return pl+cw*(t-tLo)/(tHi-tLo);}
+  function yr(v){return pt+ch*(1-Math.max(0,Math.min(1.02,v)));}
+
+  // y grid
+  ctxC.setLineDash([]);
+  for(var gi=0;gi<=5;gi++){
+    var yg=pt+ch*gi/5;
+    ctxC.strokeStyle='rgba(50,70,110,.35)'; ctxC.lineWidth=.4;
+    ctxC.beginPath(); ctxC.moveTo(pl,yg); ctxC.lineTo(pl+cw,yg); ctxC.stroke();
+    ctxC.fillStyle='#4a6080'; ctxC.font='8px sans-serif'; ctxC.textAlign='right';
+    ctxC.fillText((1-gi/5).toFixed(1),pl-3,yg+3);
+  }
+  // t ticks
+  [0.93,0.94,0.95,0.96,0.97,0.98,0.99,1.00].forEach(function(tv){
+    var xg=xt(tv); if(xg<pl||xg>pl+cw)return;
+    ctxC.strokeStyle='rgba(50,70,110,.25)'; ctxC.lineWidth=.4; ctxC.setLineDash([]);
+    ctxC.beginPath(); ctxC.moveTo(xg,pt); ctxC.lineTo(xg,pt+ch); ctxC.stroke();
+    ctxC.strokeStyle='rgba(80,120,200,.5)'; ctxC.lineWidth=.8;
+    ctxC.beginPath(); ctxC.moveTo(xg,pt+ch); ctxC.lineTo(xg,pt+ch+4); ctxC.stroke();
+    ctxC.fillStyle='#5599ff'; ctxC.font='7.5px sans-serif'; ctxC.textAlign='center';
+    ctxC.fillText(tv.toFixed(2),xg,pt+ch+14);
+  });
+
+  // Axes
+  ctxC.strokeStyle='rgba(80,120,200,.65)'; ctxC.lineWidth=1.1; ctxC.setLineDash([]);
+  ctxC.beginPath(); ctxC.moveTo(pl,pt); ctxC.lineTo(pl,pt+ch); ctxC.lineTo(pl+cw,pt+ch); ctxC.stroke();
+
+  // Labels
+  ctxC.fillStyle='#b0c8e8'; ctxC.font='bold 9.5px sans-serif'; ctxC.textAlign='center';
+  ctxC.fillText('AH Theory — R/R_N vs t',pl+cw/2,pt-26);
+  ctxC.fillStyle='#5599ff'; ctxC.font='7.5px sans-serif';
+  ctxC.fillText('t = T/Tc  (Tc = 7.926 K)',pl+cw/2,pt+ch+28);
+  ctxC.save(); ctxC.translate(12,pt+ch/2); ctxC.rotate(-Math.PI/2);
+  ctxC.fillStyle='#8090b0'; ctxC.font='8px sans-serif'; ctxC.textAlign='center';
+  ctxC.fillText('R / R_N',0,0); ctxC.restore();
+
+  // Reference lines
+  function vLine(tv,lbl,col,labelY){
+    var xg=xt(tv); if(xg<pl||xg>pl+cw)return;
+    ctxC.strokeStyle=col; ctxC.lineWidth=0.9; ctxC.setLineDash([4,3]);
+    ctxC.beginPath(); ctxC.moveTo(xg,pt); ctxC.lineTo(xg,pt+ch); ctxC.stroke();
+    ctxC.setLineDash([]);
+    // pill label — can be outside chart area (below)
+    ctxC.font='7px sans-serif';
+    var lw=ctxC.measureText(lbl).width+7;
+    ctxC.fillStyle='rgba(4,8,20,.95)'; ctxC.fillRect(xg-lw/2,labelY-9,lw,12);
+    ctxC.fillStyle=col; ctxC.textAlign='center'; ctxC.fillText(lbl,xg,labelY);
+  }
+  vLine(td,   'T_diag','rgba(0,210,255,.90)', pt+ch+28);
+  vLine(1.0,  'Tc',    'rgba(255,80,80,.90)',  pt+ch*0.08);
+
+  // AH curve
+  ctxC.shadowColor='#4488ff'; ctxC.shadowBlur=5;
+  ctxC.strokeStyle='#5599ff'; ctxC.lineWidth=2.0; ctxC.setLineDash([]);
+  ctxC.beginPath(); var first=true;
+  for(var ci=0;ci<NC;ci++){
+    var xg=xt(AHt[ci]), yg=yr(AHr[ci]);
+    if(xg<pl||xg>pl+cw){first=true;continue;}
+    if(first){ctxC.moveTo(xg,yg);first=false;}else ctxC.lineTo(xg,yg);
+  }
+  ctxC.stroke(); ctxC.shadowBlur=0;
+
+  // Moving marker: convert r_nm → t
+  var t_cur = t_from_r(Math.max(r_nm, r0_nm+0.1));
+  // clamp to valid range
+  t_cur = Math.max(tLo, Math.min(tHi, t_cur));
+  var R_cur = Rnorm(t_cur);
+  var xm=xt(t_cur), ym=yr(R_cur);
+  ctxC.setLineDash([3,3]); ctxC.strokeStyle='rgba(242,184,0,.55)'; ctxC.lineWidth=1.2;
+  ctxC.beginPath(); ctxC.moveTo(xm,pt); ctxC.lineTo(xm,pt+ch); ctxC.stroke();
+  ctxC.setLineDash([]);
+  if(xm>=pl&&xm<=pl+cw&&ym>=pt&&ym<=pt+ch){
+    ctxC.beginPath(); ctxC.arc(xm,ym,5,0,2*Math.PI);
+    ctxC.fillStyle='#F2B800'; ctxC.fill();
+    ctxC.strokeStyle='#fff'; ctxC.lineWidth=1; ctxC.stroke();
+  }
+  // value label
+  var Rs=R_cur<1e-3?R_cur.toExponential(1):R_cur.toFixed(3);
+  var lblx=xm+6; if(lblx>pl+cw-110)lblx=xm-116;
+  var lbly=Math.max(pt+12,Math.min(pt+ch-14,ym-8));
+  ctxC.fillStyle='rgba(4,8,20,.88)'; ctxC.fillRect(lblx-2,lbly-10,118,22);
+  ctxC.fillStyle='#F2B800'; ctxC.font='bold 7.5px sans-serif'; ctxC.textAlign='left';
+  ctxC.fillText('t='+t_cur.toFixed(4)+'  R/R_N='+Rs,lblx,lbly);
+  ctxC.fillStyle='#aaaaff'; ctxC.font='7px sans-serif';
+  ctxC.fillText('r_GELB='+r_nm.toFixed(0)+'nm',lblx,lbly+11);
+
+  // Legend
+  var lx=pl+4,ly=pt+4;
+  ctxC.fillStyle='rgba(8,12,24,.92)'; ctxC.strokeStyle='rgba(80,110,160,.3)'; ctxC.lineWidth=.7;
+  ctxC.fillRect(lx,ly,180,30); ctxC.strokeRect(lx,ly,180,30);
+  ctxC.shadowColor='#4488ff'; ctxC.shadowBlur=3;
+  ctxC.strokeStyle='#5599ff'; ctxC.lineWidth=2; ctxC.setLineDash([]);
+  ctxC.beginPath(); ctxC.moveTo(lx+6,ly+14); ctxC.lineTo(lx+28,ly+14); ctxC.stroke();
+  ctxC.shadowBlur=0;
+  ctxC.fillStyle='#88aadd'; ctxC.font='8px sans-serif'; ctxC.textAlign='left';
+  ctxC.fillText('AH theory  R/R_N vs t',lx+32,ly+17);
+  ctxC.fillStyle='#55aa80'; ctxC.font='7px sans-serif';
+  ctxC.fillText('γ = IcΦ₀/2πkT  ·  R∝[I₀(γ/2)]⁻²',lx+6,ly+27);
+}
+
+// ═══════════════════════════════════════════════════════
+//  UPDATE EVERYTHING from r_nm
+// ═══════════════════════════════════════════════════════
+function setR(r_nm){
+  curR=Math.max(r_min,Math.min(r_max,r_nm));
+  document.getElementById('slR').value=Math.round((curR-r_min)/(r_max-r_min)*100);
+  document.getElementById('rInfo').textContent=curR.toFixed(0)+' nm';
+  // State label
+  var gd=r_diag-curR, ga=r_axial-curR;
+  var s='';
+  if(curR>=r_diag) s='<span style="color:#ff8844">SC paths blocked</span>';
+  else if(curR>=r_axial) s='<span style="color:#00d4ff">◆ diagonal open  w='+(2*gd).toFixed(0)+'nm</span>';
+  else s='<span style="color:#00d4ff">◆ diag w='+(2*gd).toFixed(0)+'nm</span>  <span style="color:#44ff88">▪ axial w='+(A-2*curR).toFixed(0)+'nm</span>';
+  document.getElementById('stateBox').innerHTML=s;
+  // Chart
+  drawChart(curR);
+  // 3D
+  if(lastHR>=0) rebuildH(curR);
+}
+
+// ═══════════════════════════════════════════════════════
+//  3D: dot positions
+// ═══════════════════════════════════════════════════════
+var DOT_POS=[[-A/2,-A/2],[A/2,-A/2],[-A/2,A/2],[A/2,A/2]];
+
+function nbHt(wx,wz){
+  var ins=0;
+  DOT_POS.forEach(function(d){
+    var rx=wx-d[0]*S, rz=wz-d[1]*S;
+    var r=Math.sqrt(rx*rx+rz*rz);
+    var sg=1/(1+Math.exp((r-DR*S)/(EW*S)));
+    if(sg>ins)ins=sg;
+  });
+  return NBT*S+DH*S*ins;
+}
+
+// ═══════════════════════════════════════════════════════
+//  REBUILD: GELB spheres + volumetric SC fill
+// ═══════════════════════════════════════════════════════
+function rebuildH(r_nm){
+  // Dispose and clear GELB group
+  while(GH.children.length>0){
+    var c=GH.children[0]; GH.remove(c);
+    if(c.geometry)c.geometry.dispose();
+    if(c.material)c.material.dispose();
+  }
+  // Dispose old SC volume meshes
+  if(ScVol){
+    ScVol.forEach(function(m){
+      if(m.parent)m.parent.remove(m);
+      if(m.geometry)m.geometry.dispose();
+      if(m.material)m.material.dispose();
+    });
+  }
+  ScVol=[];
+
+  var rU=Math.min(Math.max(r_nm,DR+2),r_max-2)*S;
+  // Sphere centre at DOT CENTRE = y = DH/2
+  var sphereCentreY=DH*S/2;
+
+  // ── GELB spheres ──────────────────────────────────────
+  DOT_POS.forEach(function(d){
+    var geo=new THREE.SphereGeometry(rU,40,32);
+    var mat=new THREE.MeshStandardMaterial({
+      color:0xF2B800,transparent:true,opacity:0.38,
+      roughness:0.35,side:THREE.FrontSide,depthWrite:false
+    });
+    var mesh=new THREE.Mesh(geo,mat);
+    mesh.position.set(d[0]*S,sphereCentreY,d[1]*S);
+    GH.add(mesh);
+  });
+
+  // ── Volumetric SC fill ────────────────────────────────
+  // Strategy: stack NLAYERS horizontal quad-mesh slices
+  // between y=0 (substrate top) and y=nbHt(x,z) (Nb surface top).
+  // Each vertex is cyan if it lies outside ALL GELB spheres,
+  // transparent otherwise. This fills the full 3D volume.
+  var NSEG=48;           // grid resolution per slice
+  var NLAYERS=14;        // number of vertical slices
+  var nbExt=(A/2+90)*S;
+
+  var scMat=new THREE.MeshBasicMaterial({
+    vertexColors:true,
+    transparent:true,
+    side:THREE.DoubleSide,
+    depthWrite:false,
+    opacity:1.0
+  });
+
+  for(var layer=0;layer<NLAYERS;layer++){
+    // fraction of Nb thickness for this layer
+    var frac=(layer+0.5)/NLAYERS;  // 0..1 within Nb film
+
+    var NX=NSEG+1, NZ=NSEG+1;
+    var vts=new Float32Array(NX*NZ*3);
+    var col=new Float32Array(NX*NZ*4);
+    var idx=[];
+
+    for(var nzi=0;nzi<NZ;nzi++){
+      for(var nxi=0;nxi<NX;nxi++){
+        var vx=-nbExt+(nxi/NSEG)*2*nbExt;
+        var vz=-nbExt+(nzi/NSEG)*2*nbExt;
+        // Nb surface height at this x,z
+        var nbTop=nbHt(vx,vz);
+        // This layer sits at frac of the way from substrate (0) to Nb top
+        var vy=frac*nbTop;
+        var vi=(nzi*NX+nxi);
+        vts[vi*3]=vx; vts[vi*3+1]=vy; vts[vi*3+2]=vz;
+
+        // Is this point inside any GELB sphere?
+        var inSphere=false;
+        DOT_POS.forEach(function(d){
+          var dx=vx-d[0]*S, dz=vz-d[1]*S, dy=vy-sphereCentreY;
+          if(dx*dx+dy*dy+dz*dz<rU*rU*0.97) inSphere=true;
+        });
+
+        if(!inSphere){
+          // Cyan SC volume — brightest near middle of film
+          var brightness=0.7+0.3*Math.sin(frac*Math.PI);
+          col[vi*4+0]=0.25*brightness;   // R
+          col[vi*4+1]=0.75*brightness;   // G
+          col[vi*4+2]=1.00*brightness;   // B
+          col[vi*4+3]=0.25;              // A — more transparent so corridor markers visible
+        } else {
+          // Inside sphere — fully transparent
+          col[vi*4+0]=0; col[vi*4+1]=0; col[vi*4+2]=0; col[vi*4+3]=0;
+        }
+      }
+    }
+    for(var zi=0;zi<NSEG;zi++){
+      for(var xi=0;xi<NSEG;xi++){
+        var va=zi*NX+xi,vb=va+1,vc=(zi+1)*NX+xi,vd=vc+1;
+        idx.push(va,vc,vb); idx.push(vb,vc,vd);
+      }
+    }
+    var geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.BufferAttribute(vts,3));
+    geo.setAttribute('color',   new THREE.BufferAttribute(col,4));
+    geo.setIndex(idx);
+    var mesh=new THREE.Mesh(geo,scMat.clone());
+    _sc.add(mesh);
+    ScVol.push(mesh);
+  }
+
+  // ── Corridor width markers — VERTICAL RINGS ─────────
+  // Physical picture: superfluid source at each interstitial centre
+  // flows radially outward through corridors. To maximise flux
+  // through a ring, ring plane must be PERPENDICULAR to flow direction
+  // (i.e. ring acts as a vertical doorway the superfluid passes through).
+  //
+  // Ring plane = VERTICAL (one diameter axis perpendicular to substrate).
+  // Ring normal = HORIZONTAL, pointing along the corridor direction.
+  //
+  // TorusGeometry default: flat face in XY plane, normal along Z.
+  // To make ring VERTICAL with normal along a horizontal direction:
+  //   - For normal along X: no x-rotation needed, just rotation.y = 0 (default)
+  //     but torus is in XY → already vertical with normal along Z.
+  //     So for normal along Z: keep default (rotation = 0).
+  //     For normal along X: rotation.y = PI/2.
+  //     For normal along diagonal (1,0,1)/√2: rotation.y = -PI/4.
+  //     For normal along diagonal (-1,0,1)/√2: rotation.y = PI/4.
+  //
+  // Centres: at mid-Nb height (y = markerY), at the geometric bottleneck.
+
+  var gap_d = r_diag - r_nm;
+  var gap_a = r_axial - r_nm;
+  var tubeR = 0.055;
+
+  if(gap_d > 2){
+    // Diagonal rings: centre at mid-Nb film in interstitial region
+    // markerY = NBT/2 so ring spans symmetrically within the film
+    var wd = gap_d*S;
+    var diagCentreY = NBT*S*0.5;
+    var dMat = new THREE.MeshBasicMaterial({
+      color:0xffffff, transparent:true, opacity:0.92,
+      side:THREE.DoubleSide, depthWrite:false
+    });
+
+    // Diagonal 1: TL↔BR, flow along (1,0,1)/√2
+    var geo1 = new THREE.TorusGeometry(wd, tubeR, 16, 52);
+    var r1 = new THREE.Mesh(geo1, dMat);
+    r1.position.set(0, diagCentreY, 0);
+    r1.rotation.y = -Math.PI/4;
+    _sc.add(r1); ScVol.push(r1);
+
+    // Diagonal 2: TR↔BL, flow along (-1,0,1)/√2
+    var geo2 = new THREE.TorusGeometry(wd, tubeR, 16, 52);
+    var r2 = new THREE.Mesh(geo2, dMat.clone());
+    r2.position.set(0, diagCentreY, 0);
+    r2.rotation.y = Math.PI/4;
+    _sc.add(r2); ScVol.push(r2);
+  }
+
+  if(gap_a > 2){
+    // Axial rings: bottom edge sits on substrate (y=0)
+    // Ring is vertical, radius = wa
+    // bottom of ring = centreY - wa = 0  →  centreY = wa
+    // As corridor widens the ring grows upward from the substrate floor,
+    // showing the superfluid corridor opening from the ground up.
+    var wa = (r_axial - r_nm)*S;
+    var axialCentreY = wa;   // bottom edge at y=0 (substrate top)
+    var aMat = new THREE.MeshBasicMaterial({
+      color:0xaaff44, transparent:true, opacity:0.92,
+      side:THREE.DoubleSide, depthWrite:false
+    });
+
+    // Rings at z=±a/2: flow along Z, normal along Z (rotation.y=0)
+    [{z:-A/2*S}, {z:A/2*S}].forEach(function(p){
+      var geo = new THREE.TorusGeometry(wa, tubeR, 16, 52);
+      var m = new THREE.Mesh(geo, aMat.clone());
+      m.position.set(0, axialCentreY, p.z);
+      _sc.add(m); ScVol.push(m);
+    });
+
+    // Rings at x=±a/2: flow along X, normal along X (rotation.y=PI/2)
+    [{x:-A/2*S}, {x:A/2*S}].forEach(function(p){
+      var geo = new THREE.TorusGeometry(wa, tubeR, 16, 52);
+      var m = new THREE.Mesh(geo, aMat.clone());
+      m.position.set(p.x, axialCentreY, 0);
+      m.rotation.y = Math.PI/2;
+      _sc.add(m); ScVol.push(m);
+    });
+  }
+
+  lastHR=r_nm;
+}
+
+
+// ═══════════════════════════════════════════════════════
+//  BUILD 3D SCENE — v26 pattern
+// ═══════════════════════════════════════════════════════
+function build3D(){
+  if(typeof THREE==='undefined'){setTimeout(build3D,80);return;}
+  var ow=document.getElementById('rightPanel').clientWidth;
+  if(!ow||ow<20){setTimeout(build3D,100);return;}
+
+  var cv=document.getElementById('c3');
+  var W=ow, H=window.innerHeight-54;
+  cv.width=Math.floor(W*devicePixelRatio);
+  cv.height=Math.floor(H*devicePixelRatio);
+  cv.style.width=W+'px'; cv.style.height=H+'px';
+
+  var ren=new THREE.WebGLRenderer({canvas:cv,antialias:true,preserveDrawingBuffer:true});
+  ren.setPixelRatio(devicePixelRatio);
+  ren.setSize(W,H);
+  ren.setClearColor(0x080c18,1);
+  ren.shadowMap.enabled=true;
+  ren.toneMapping=THREE.ACESFilmicToneMapping;
+  ren.toneMappingExposure=1.9;
+  _ren=ren;
+
+  var sc=new THREE.Scene(); _sc=sc;
+  var cam=new THREE.PerspectiveCamera(40,W/H,0.1,2000); _cam=cam;
+
+  // Lights
+  sc.add(new THREE.AmbientLight(0xb8ccee,1.4));
+  var sun=new THREE.DirectionalLight(0xfffaee,2.2);
+  sun.position.set(20,50,15); sun.castShadow=true;
+  sun.shadow.mapSize.set(1024,1024);
+  sun.shadow.camera.left=-25;sun.shadow.camera.right=25;
+  sun.shadow.camera.top=20;sun.shadow.camera.bottom=-20;
+  sun.shadow.camera.far=200;
+  sc.add(sun);
+  var fill=new THREE.DirectionalLight(0xd0e8ff,1.0);
+  fill.position.set(-15,25,-15);
+  sc.add(fill);
+
+  // Substrate
+  var subExt=(A/2+220)*S, subH=120*S;
+  var siG=new THREE.BoxGeometry(subExt*2,subH,subExt*2);
+  var siMsh=new THREE.Mesh(siG,new THREE.MeshStandardMaterial(
+    {color:0x5a3f08,roughness:0.82,metalness:0.10}));
+  siMsh.position.y=-subH/2; siMsh.receiveShadow=true; sc.add(siMsh);
+  var siE=new THREE.LineSegments(new THREE.EdgesGeometry(siG),
+    new THREE.LineBasicMaterial({color:0x8a6018,transparent:true,opacity:0.6}));
+  siE.position.copy(siMsh.position);
+  sc.add(siE);
+
+  // Grid
+  var gMat=new THREE.LineBasicMaterial({color:0x1e3050,transparent:true,opacity:0.5});
+  var gSt=100*S;
+  for(var gx=-subExt;gx<=subExt+.001;gx+=gSt)
+    sc.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(
+      [new THREE.Vector3(gx,.05,-subExt),new THREE.Vector3(gx,.05,subExt)]),gMat));
+  for(var gz=-subExt;gz<=subExt+.001;gz+=gSt)
+    sc.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(
+      [new THREE.Vector3(-subExt,.05,gz),new THREE.Vector3(subExt,.05,gz)]),gMat));
+
+  // Ni dots
+  var dotMat=new THREE.MeshStandardMaterial({color:0x888f9a,roughness:0.24,metalness:0.92});
+  DOT_POS.forEach(function(d){
+    var dotGeo=new THREE.CylinderGeometry(DR*S,DR*S,DH*S,40);
+    var dm=new THREE.Mesh(dotGeo,dotMat);
+    dm.position.set(d[0]*S,DH*S/2,d[1]*S);
+    dm.castShadow=true; dm.receiveShadow=true; sc.add(dm);
+  });
+
+  // Nb conformal surface
+  var nbExt=(A/2+90)*S;
+  var NSEG=70,NXv=NSEG+1,NZv=NSEG+1;
+  var nbVts=new Float32Array(NXv*NZv*3),nbIdx=[];
+  for(var nzi=0;nzi<NZv;nzi++)
+    for(var nxi=0;nxi<NXv;nxi++){
+      var vx=-nbExt+(nxi/NSEG)*2*nbExt, vz=-nbExt+(nzi/NSEG)*2*nbExt;
+      var vi=(nzi*NXv+nxi)*3;
+      nbVts[vi]=vx; nbVts[vi+1]=nbHt(vx,vz); nbVts[vi+2]=vz;
+    }
+  for(var zi=0;zi<NSEG;zi++)
+    for(var xi=0;xi<NSEG;xi++){
+      var va=zi*NXv+xi,vb=va+1,vc=(zi+1)*NXv+xi,vd=vc+1;
+      nbIdx.push(va,vc,vb);nbIdx.push(vb,vc,vd);
+    }
+  var nbGeo=new THREE.BufferGeometry();
+  nbGeo.setAttribute('position',new THREE.BufferAttribute(nbVts,3));
+  nbGeo.setIndex(nbIdx); nbGeo.computeVertexNormals();
+  MNB=new THREE.MeshStandardMaterial({
+    color:0x1840aa,transparent:true,opacity:0.35,
+    roughness:0.16,metalness:0.68,side:THREE.DoubleSide,depthWrite:false
+  });
+  sc.add(new THREE.Mesh(nbGeo,MNB));
+
+  // Nb floor
+  var flV=new Float32Array([-nbExt,.04,-nbExt,nbExt,.04,-nbExt,nbExt,.04,nbExt,-nbExt,.04,nbExt]);
+  var flG=new THREE.BufferGeometry();
+  flG.setAttribute('position',new THREE.BufferAttribute(flV,3));
+  flG.setIndex([0,2,1,0,3,2]); flG.computeVertexNormals();
+  sc.add(new THREE.Mesh(flG,new THREE.MeshStandardMaterial(
+    {color:0x0d2880,transparent:true,opacity:0.30,side:THREE.DoubleSide,depthWrite:false})));
+
+  // Nb edges
+  var eM=new THREE.LineBasicMaterial({color:0x5070e0,transparent:true,opacity:0.45});
+  function aL(pts){sc.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),eM));}
+  var eY=NBT*S;
+  aL([new THREE.Vector3(-nbExt,0,-nbExt),new THREE.Vector3(nbExt,0,-nbExt),
+      new THREE.Vector3(nbExt,0,nbExt),  new THREE.Vector3(-nbExt,0,nbExt),
+      new THREE.Vector3(-nbExt,0,-nbExt)]);
+  aL([new THREE.Vector3(-nbExt,eY,-nbExt),new THREE.Vector3(nbExt,eY,-nbExt),
+      new THREE.Vector3(nbExt,eY,nbExt), new THREE.Vector3(-nbExt,eY,nbExt),
+      new THREE.Vector3(-nbExt,eY,-nbExt)]);
+
+  // GELB group
+  GH=new THREE.Group(); sc.add(GH);
+  ScVol=[];
+  rebuildH(curR);
+
+  // Camera
+  var theta=0.52,phi=0.48,radius=52,panX=0,panY=2;
+  function updCam(){
+    cam.position.set(
+      panX+radius*Math.sin(phi)*Math.sin(theta),
+      panY+radius*Math.cos(phi),
+      radius*Math.sin(phi)*Math.cos(theta));
+    cam.lookAt(panX,panY*0.25,0);
+  }
+  updCam();
+  var drg=false,rDrg=false,lmx=0,lmy=0;
+  cv.addEventListener('mousedown',function(e){drg=true;rDrg=e.button===2;lmx=e.clientX;lmy=e.clientY;e.preventDefault();});
+  cv.addEventListener('contextmenu',function(e){e.preventDefault();});
+  window.addEventListener('mouseup',function(){drg=false;});
+  window.addEventListener('mousemove',function(e){
+    if(!drg)return;
+    var dx=e.clientX-lmx,dy=e.clientY-lmy;lmx=e.clientX;lmy=e.clientY;
+    if(rDrg){panX-=dx*.035;panY+=dy*.035;}
+    else{theta-=dx*.009;phi=Math.max(.05,Math.min(Math.PI-.05,phi-dy*.009));}
+    updCam();
+  });
+  cv.addEventListener('wheel',function(e){
+    radius=Math.max(8,Math.min(200,radius+e.deltaY*.06));updCam();e.preventDefault();
+  },{passive:false});
+  cv.addEventListener('touchstart',function(e){
+    if(e.touches.length===1){lmx=e.touches[0].clientX;lmy=e.touches[0].clientY;}
+  },{passive:true});
+  cv.addEventListener('touchmove',function(e){
+    if(e.touches.length===1){
+      var dx=e.touches[0].clientX-lmx,dy=e.touches[0].clientY-lmy;
+      lmx=e.touches[0].clientX;lmy=e.touches[0].clientY;
+      theta-=dx*.012;phi=Math.max(.05,Math.min(Math.PI-.05,phi-dy*.012));updCam();
+    }
+  },{passive:true});
+
+  // Render loop
+  var animTk=0;
+  function animate(){
+    requestAnimationFrame(animate);
+    animTk+=.013;
+    MNB.opacity=.30+.06*Math.sin(animTk*.6);
+    if(animating){
+      curR+=animDir*animSpd;
+      if(curR>=r_max){curR=r_max;animDir=-1;}
+      if(curR<=r_min){curR=r_min;animDir=1;}
+      setR(curR);
+    }
+    ren.render(sc,cam);
+  }
+  animate();
+}
+
+// ═══════════════════════════════════════════════════════
+//  SLIDER
+// ═══════════════════════════════════════════════════════
+document.getElementById('slR').addEventListener('input',function(){
+  var r=r_min+parseFloat(this.value)/100*(r_max-r_min);
+  setR(r);
+});
+
+// ═══════════════════════════════════════════════════════
+//  INIT
+// ═══════════════════════════════════════════════════════
+window.addEventListener('resize',function(){ drawChart(curR); });
+setR(300);
+setTimeout(function(){ build3D(); },150);
+</script>
+</body>
+</html>
